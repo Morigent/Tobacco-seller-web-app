@@ -19,13 +19,29 @@ async function bootstrap() {
   );
 
   const corsOrigin = configService.get<string>('CORS_ORIGIN', '');
-  const allowList = corsOrigin.split(',').map((o) => o.trim()).filter(Boolean);
-  const reflectAny = allowList.length === 0 || allowList.includes('*');
+  const allowList = corsOrigin
+    .split(',')
+    .map((o) => o.trim())
+    .filter(Boolean)
+    .filter((o) => o !== '*');
   app.enableCors({
-    // Token auth is carried in the Authorization header (not cookies), so
-    // reflecting the request origin is safe and keeps the API deployable
-    // behind any frontend origin. Pin CORS_ORIGIN to an allow-list to restrict.
-    origin: reflectAny ? true : allowList,
+    // Tokens travel in the Authorization header (not cookies), so allowing
+    // any origin is safe from CSRF. CORS_ORIGIN narrows the list; Vercel
+    // preview/production domains and localhost are always allowed so the
+    // deployed frontend can reach the API even when env vars are stale.
+    origin(origin: string | undefined, callback: (err: Error | null, allow?: boolean) => void) {
+      if (!origin) return callback(null, true);
+      if (allowList.length === 0 || allowList.includes(origin)) return callback(null, true);
+      try {
+        const host = new URL(origin).hostname;
+        if (host === 'localhost' || host === '127.0.0.1' || host.endsWith('.vercel.app')) {
+          return callback(null, true);
+        }
+      } catch {
+        return callback(null, false);
+      }
+      return callback(null, false);
+    },
     credentials: true,
   });
 

@@ -3,6 +3,10 @@
     {
       "source": "/api/:path*",
       "destination": "https://tobacco-seller-web-app.onrender.com/api/:path*"
+    },
+    {
+      "source": "/((?!api/).*)",
+      "destination": "/index.html"
     }
   ]
 }
