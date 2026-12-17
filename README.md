@@ -8,15 +8,17 @@ Inventory and sales-accountability system for a tobacco distributor operating tw
 ## Prerequisites
 
 - Node.js **22.5+** (uses built-in `node:sqlite`; tested on 24.x)
-- Redis (via Docker or local install)
+- Redis (optional in single-instance dev — falls back to in-memory sessions when unreachable; use `docker compose up -d redis` or set `REDIS_URL` in production)
 
 ## Setup
 
-### 1. Redis
+### 1. Redis (optional locally)
 
 ```bash
 docker compose up -d redis
 ```
+
+If Redis is unreachable, the API logs a warning and keeps sessions in memory (`REDIS_FALLBACK_MEMORY=true`). Sessions reset on restart and do not work across multiple instances — set `REDIS_URL` for production.
 
 ### 2. Backend
 
@@ -27,12 +29,12 @@ cp .env.example .env   # then edit JWT_SECRET
 npm run start:dev
 ```
 
-On first boot the server creates the SQLite database at `DATABASE_PATH` (default `./data/sentosa-kanvas.sqlite`), seeds default products and two demo sales rows, and creates an admin account:
+On first boot the server creates the SQLite database at `DATABASE_PATH` (default `./data/sentosa-kanvas.sqlite`), seeds default products, and creates an admin account:
 
 - identifier: `SEED_ADMIN_IDENTIFIER` or `admin@sentosakanvas.id`
 - password: `SEED_ADMIN_PASSWORD` or a random password printed once in the server log as `[seed] Admin created: ...`
 
-Change the admin password from the sidebar key icon after signing in.
+Change the admin password from the sidebar key icon after signing in. Sales accounts are created by the admin from **Kelola Akun Sales**.
 
 ### 3. Frontend
 
@@ -42,6 +44,14 @@ npm run dev
 ```
 
 Vite proxies `/api` to `http://localhost:3000`.
+
+For a deployed API, set `VITE_API_BASE_URL` (e.g. `https://your-backend.onrender.com`) in `.env` or Vercel build env vars before building. All frontend fetches go through `src/services/apiBase.js` (`apiUrl(path)` → `${VITE_API_BASE_URL}/api...`).
+
+### Production / Vercel notes
+
+- Frontend on Vercel: set `VITE_API_BASE_URL`; backend needs its own origin (`CORS_ORIGIN` on backend must include the Vercel URL).
+- Backend on a persistent host (Render/Railway/Fly) with a persistent disk for SQLite (`DATABASE_PATH=/data/sentosa-kanvas.sqlite`). Vercel serverless cannot persist SQLite files.
+- Hosted Redis: set `REDIS_URL=rediss://:password@host:port` (or `redis://...`). `REDIS_FALLBACK_MEMORY` should stay `true` only for single-instance setups.
 
 ## Scripts
 

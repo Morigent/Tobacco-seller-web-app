@@ -1,3 +1,5 @@
+import { apiUrl } from './apiBase';
+
 const TOKEN_KEY = 'sentosa_auth_token';
 const USER_KEY = 'sentosa_auth_user';
 
@@ -53,7 +55,7 @@ async function parseJsonSafe(res) {
 }
 
 export async function loginRequest({ identifier, password, rememberMe }) {
-  const res = await fetch('/api/auth/login', {
+  const res = await fetch(apiUrl('/auth/login'), {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ identifier, password, rememberMe }),
@@ -73,7 +75,7 @@ export async function loginRequest({ identifier, password, rememberMe }) {
 }
 
 export async function fetchMeRequest(token) {
-  const res = await fetch('/api/auth/me', {
+  const res = await fetch(apiUrl('/auth/me'), {
     headers: {
       Authorization: `Bearer ${token}`,
     },
@@ -91,7 +93,7 @@ export async function fetchMeRequest(token) {
 
 export async function logoutRequest(token) {
   if (!token) return;
-  await fetch('/api/auth/logout', {
+  await fetch(apiUrl('/auth/logout'), {
     method: 'POST',
     headers: {
       Authorization: `Bearer ${token}`,

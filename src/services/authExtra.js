@@ -1,5 +1,7 @@
+import { apiUrl } from './apiBase';
+
 export async function changePasswordRequest(token, currentPassword, newPassword) {
-  const res = await fetch('/api/auth/change-password', {
+  const res = await fetch(apiUrl('/auth/change-password'), {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
@@ -24,7 +26,7 @@ export async function changePasswordRequest(token, currentPassword, newPassword)
 
 export async function logoutAllRequest(token) {
   if (!token) return;
-  await fetch('/api/auth/logout-all', {
+  await fetch(apiUrl('/auth/logout-all'), {
     method: 'POST',
     headers: { Authorization: `Bearer ${token}` },
   }).catch(() => undefined);

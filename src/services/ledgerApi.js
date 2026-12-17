@@ -1,10 +1,11 @@
 import { getStoredToken } from './authApi';
+import { apiUrl } from './apiBase';
 
 async function request(path, { method = 'GET', body, token } = {}) {
   const authToken = token || getStoredToken();
   const headers = { 'Content-Type': 'application/json' };
   if (authToken) headers.Authorization = `Bearer ${authToken}`;
-  const res = await fetch(`/api${path}`, {
+  const res = await fetch(apiUrl(path), {
     method,
     headers,
     body: body !== undefined ? JSON.stringify(body) : undefined,
