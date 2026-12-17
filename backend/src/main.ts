@@ -18,9 +18,14 @@ async function bootstrap() {
     })
   );
 
-  const corsOrigin = configService.get<string>('CORS_ORIGIN', 'http://localhost:5173');
+  const corsOrigin = configService.get<string>('CORS_ORIGIN', '');
+  const allowList = corsOrigin.split(',').map((o) => o.trim()).filter(Boolean);
+  const reflectAny = allowList.length === 0 || allowList.includes('*');
   app.enableCors({
-    origin: corsOrigin.split(',').map((o) => o.trim()),
+    // Token auth is carried in the Authorization header (not cookies), so
+    // reflecting the request origin is safe and keeps the API deployable
+    // behind any frontend origin. Pin CORS_ORIGIN to an allow-list to restrict.
+    origin: reflectAny ? true : allowList,
     credentials: true,
   });
 
