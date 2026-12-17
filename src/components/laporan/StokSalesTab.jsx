@@ -1,9 +1,9 @@
 import React, { useState } from 'react';
-import { useGudangStore } from '../../context/GudangStoreContext';
+import { useLedger } from '../../context/LedgerContext';
 import { formatPakBreakdown, formatRpCompact } from '../../utils/gudang';
 
 export default function StokSalesTab() {
-  const { data, metrics } = useGudangStore();
+  const { data, metrics } = useLedger();
   const [selectedSalesId, setSelectedSalesId] = useState('ALL');
 
   const getProductName = (id) => data.products.find((p) => p.id === id)?.name || id;
@@ -87,7 +87,7 @@ export default function StokSalesTab() {
                       {bp.remainingPak} pak ({formatPakBreakdown(bp.remainingPak)})
                     </td>
                     <td className="px-gutter-md py-3 text-right font-mono text-mono-md text-primary tabular-nums">
-                      {formatRpCompact(bp.remainingPak * bp.unitPrice)}
+                      {formatRpCompact(bp.remainingValue)}
                     </td>
                   </tr>
                 );

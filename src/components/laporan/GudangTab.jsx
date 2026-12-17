@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react';
-import { useGudangStore } from '../../context/GudangStoreContext';
+import { useLedger } from '../../context/LedgerContext';
 import {
   REGIONS,
   UNIT_OPTIONS,
@@ -10,7 +10,8 @@ import {
 } from '../../utils/gudang';
 
 export default function GudangTab() {
-  const { data, metrics, addStockIn } = useGudangStore();
+  const { data, metrics, addStockIn, error } = useLedger();
+  const activeProducts = data.products.filter((p) => p.active !== false);
 
   const [regionFilter, setRegionFilter] = useState('KALTARA');
   const [region, setRegion] = useState('KALTARA');
@@ -21,6 +22,8 @@ export default function GudangTab() {
   const [modalPerPak, setModalPerPak] = useState(() => data.products[0]?.modalPerPak || 0);
   const [note, setNote] = useState('');
   const [savedNotice, setSavedNotice] = useState(false);
+  const [errorMsg, setErrorMsg] = useState('');
+  const [isSaving, setIsSaving] = useState(false);
 
   useEffect(() => {
     const prod = data.products.find((p) => p.id === productId);
@@ -34,21 +37,36 @@ export default function GudangTab() {
 
   const equivalentPak = toPak(qty, unit);
 
-  const handleSubmit = (e) => {
+  const handleSubmit = async (e) => {
     e.preventDefault();
-    if (!productId || equivalentPak <= 0) return;
-    addStockIn({
-      region,
-      date,
-      productId,
-      qty,
-      unit,
-      totalPak: equivalentPak,
-      modalPerPak,
-      note,
-    });
-    setNote('');
-    setSavedNotice(true);
+    setErrorMsg('');
+    setSavedNotice(false);
+    if (!productId || equivalentPak <= 0) {
+      setErrorMsg('Pilih produk dan isi jumlah lebih dari 0.');
+      return;
+    }
+    setIsSaving(true);
+    try {
+      const ok = await addStockIn({
+        region,
+        date,
+        productId,
+        qty,
+        unit,
+        modalPerPak,
+        note,
+      });
+      if (ok) {
+        setNote('');
+        setSavedNotice(true);
+      } else {
+        setErrorMsg(error || 'Barang masuk gagal disimpan.');
+      }
+    } catch (err) {
+      setErrorMsg(err.message || 'Barang masuk gagal disimpan.');
+    } finally {
+      setIsSaving(false);
+    }
   };
 
   const getProductName = (id) => data.products.find((p) => p.id === id)?.name || id;
@@ -239,7 +257,7 @@ export default function GudangTab() {
                   onChange={(e) => setProductId(e.target.value)}
                   className="w-full rounded bg-surface-container-lowest border border-outline-variant px-gutter-md py-2 text-body-md text-on-surface focus:border-primary focus:ring-1 focus:ring-primary"
                 >
-                  {data.products.map((p) => (
+                  {activeProducts.map((p) => (
                     <option key={p.id} value={p.id}>
                       {p.name}
                     </option>
@@ -317,11 +335,17 @@ export default function GudangTab() {
 
               <button
                 type="submit"
-                className="w-full inline-flex items-center justify-center gap-gutter-sm bg-primary text-on-primary px-gutter-lg py-2.5 rounded font-label text-label-lg hover:opacity-90"
+                disabled={isSaving}
+                className="w-full inline-flex items-center justify-center gap-gutter-sm bg-primary text-on-primary px-gutter-lg py-2.5 rounded font-label text-label-lg hover:opacity-90 disabled:opacity-50"
               >
-                Simpan barang masuk
+                {isSaving ? 'Menyimpan...' : 'Simpan barang masuk'}
               </button>
 
+              {errorMsg && (
+                <p role="alert" className="text-body-md text-on-error-container bg-error-container px-gutter-md py-2 rounded text-center">
+                  {errorMsg}
+                </p>
+              )}
               {savedNotice && (
                 <p
                   role="status"

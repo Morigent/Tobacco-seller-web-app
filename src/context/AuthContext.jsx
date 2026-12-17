@@ -8,6 +8,7 @@ import {
   logoutRequest,
   saveAuthStorage,
 } from '../services/authApi';
+import { changePasswordRequest } from '../services/authExtra';
 
 const AuthContext = createContext(null);
 
@@ -72,6 +73,20 @@ export function AuthProvider({ children }) {
     setUser(null);
   }, [token]);
 
+  const changePassword = useCallback(
+    async ({ currentPassword, newPassword }) => {
+      const currentToken = token || getStoredToken();
+      const res = await changePasswordRequest(currentToken, currentPassword, newPassword);
+      if (res.user) {
+        setUser(res.user);
+        const storage = localStorage.getItem('sentosa_auth_token') ? localStorage : sessionStorage;
+        storage.setItem('sentosa_auth_user', JSON.stringify(res.user));
+      }
+      return res.user;
+    },
+    [token]
+  );
+
   return (
     <AuthContext.Provider
       value={{
@@ -80,6 +95,7 @@ export function AuthProvider({ children }) {
         isChecking,
         isAuthenticated: Boolean(token && user),
         login,
+        changePassword,
         logout,
       }}
     >

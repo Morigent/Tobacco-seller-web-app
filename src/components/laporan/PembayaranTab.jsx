@@ -1,11 +1,12 @@
 import React, { useState } from 'react';
-import { useGudangStore } from '../../context/GudangStoreContext';
+import { useLedger } from '../../context/LedgerContext';
 import { formatRpCompact, getTodayISO } from '../../utils/gudang';
+import { api, voidLedgerDocument } from '../../services/ledgerApi';
 
 const MAX_ATTACHMENT_BYTES = 5 * 1024 * 1024;
 
 export default function PembayaranTab() {
-  const { data, metrics, addPayment } = useGudangStore();
+  const { data, metrics, addPayment, error } = useLedger();
 
   const [date, setDate] = useState(getTodayISO());
   const [salesId, setSalesId] = useState('');
@@ -17,6 +18,7 @@ export default function PembayaranTab() {
   const [attachment, setAttachment] = useState(null);
   const [fileError, setFileError] = useState('');
   const [savedNotice, setSavedNotice] = useState(false);
+  const [isSaving, setIsSaving] = useState(false);
 
   const selectedReceivable = salesId ? metrics.salesSummary[salesId]?.receivable || 0 : null;
 
@@ -40,37 +42,68 @@ export default function PembayaranTab() {
       return;
     }
 
-    const reader = new FileReader();
-    reader.onload = () => {
-      setAttachment({
-        name: file.name,
-        type: file.type,
-        size: file.size,
-        dataUrl: reader.result,
-      });
-    };
-    reader.readAsDataURL(file);
+    setAttachment(file);
   };
 
-  const handleSubmit = (e) => {
+  const handleSubmit = async (e) => {
     e.preventDefault();
-    if (!salesId || !amount || Number(amount) <= 0) return;
-    addPayment({
-      date,
-      salesId,
-      type,
-      amount: Number(amount),
-      refNumber,
-      customerName,
-      note,
-      attachment,
-    });
-    setAmount('');
-    setRefNumber('');
-    setCustomerName('');
-    setNote('');
-    setAttachment(null);
-    setSavedNotice(true);
+    setFileError('');
+    setSavedNotice(false);
+    if (!salesId || !amount || Number(amount) <= 0) {
+      setFileError('Pilih sales dan isi nominal lebih dari 0.');
+      return;
+    }
+    setIsSaving(true);
+    try {
+      let attachmentId = null;
+      if (attachment) {
+        const reader = await new Promise((resolve, reject) => {
+          const fr = new FileReader();
+          fr.onload = () => resolve(fr.result);
+          fr.onerror = () => reject(new Error('Gagal membaca file bukti.'));
+          fr.readAsDataURL(attachment);
+        });
+        const base64 = String(reader || '').split(',')[1] || '';
+        const att = await api.post('/ledger/attachments', {
+          name: attachment.name,
+          mime: attachment.type,
+          size: attachment.size,
+          dataBase64: base64,
+        });
+        attachmentId = att.id;
+      }
+      const ok = await addPayment({
+        date,
+        salesId,
+        type,
+        amount: Number(amount),
+        refNumber,
+        customerName,
+        note,
+        attachmentId,
+      });
+      if (ok) {
+        setAmount('');
+        setRefNumber('');
+        setCustomerName('');
+        setNote('');
+        setAttachment(null);
+        e.target.reset();
+        setSavedNotice(true);
+      } else {
+        setFileError(error || 'Pembayaran gagal disimpan.');
+      }
+    } catch (err) {
+      setFileError(err.message || 'Pembayaran gagal disimpan.');
+    } finally {
+      setIsSaving(false);
+    }
+  };
+
+  const handleVoid = async (payment) => {
+    if (!window.confirm(`Batalkan pembayaran ${formatRpCompact(payment.amount)}?`)) return;
+    await voidLedgerDocument('payments', payment.id, 'Dibatalkan admin');
+    setSavedNotice(false);
   };
 
   const getSalesName = (id) => data.sales.find((s) => s.id === id)?.name || id;
@@ -106,6 +139,9 @@ export default function PembayaranTab() {
                   <th className="px-gutter-md py-2.5 font-label text-label-md text-on-surface-variant text-right">
                     Nominal
                   </th>
+                  <th className="px-gutter-md py-2.5 font-label text-label-md text-on-surface-variant text-right">
+                    Aksi
+                  </th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-outline-variant">
@@ -130,20 +166,38 @@ export default function PembayaranTab() {
                       <div className="flex flex-col">
                         <span className="font-body text-body-md text-on-surface">
                           {p.customerName || '-'}
+                          {p.status === 'void' && ' (Dibatalkan)'}
                         </span>
-                        {p.attachment && (
-                          <a
-                            href={p.attachment.dataUrl}
-                            download={p.attachment.name}
-                            className="font-label text-label-sm text-primary underline"
+                        {p.attachmentId && (
+                          <button
+                            type="button"
+                            onClick={async () => {
+                              const att = await api.get(`/ledger/attachments/${p.attachmentId}`);
+                              const link = document.createElement('a');
+                              link.href = `data:${att.mime};base64,${att.dataBase64}`;
+                              link.download = att.name;
+                              link.click();
+                            }}
+                            className="font-label text-label-sm text-primary underline text-left"
                           >
-                            {p.attachment.name}
-                          </a>
+                            {p.attachmentName || 'Lihat bukti'}
+                          </button>
                         )}
                       </div>
                     </td>
                     <td className="px-gutter-md py-3 text-right font-mono text-mono-md text-secondary tabular-nums">
                       {formatRpCompact(p.amount)}
+                    </td>
+                    <td className="px-gutter-md py-3 text-right">
+                      {p.status !== 'void' && (
+                        <button
+                          type="button"
+                          onClick={() => handleVoid(p)}
+                          className="font-label text-label-sm text-error hover:underline"
+                        >
+                          Batalkan
+                        </button>
+                      )}
                     </td>
                   </tr>
                 ))}
@@ -280,9 +334,10 @@ export default function PembayaranTab() {
 
               <button
                 type="submit"
-                className="w-full inline-flex items-center justify-center bg-primary text-on-primary px-gutter-lg py-2.5 rounded font-label text-label-lg hover:opacity-90"
+                disabled={isSaving}
+                className="w-full inline-flex items-center justify-center bg-primary text-on-primary px-gutter-lg py-2.5 rounded font-label text-label-lg hover:opacity-90 disabled:opacity-50"
               >
-                Simpan pembayaran
+                {isSaving ? 'Menyimpan...' : 'Simpan pembayaran'}
               </button>
 
               {savedNotice && (

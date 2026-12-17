@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
-import { useGudangStore } from '../../context/GudangStoreContext';
+import { useLedger } from '../../context/LedgerContext';
 import { UNIT_OPTIONS, toPak, getTodayISO } from '../../utils/gudang';
+import { voidLedgerDocument } from '../../services/ledgerApi';
 
 function createReturnRow(defaultProductId) {
   return {
@@ -13,8 +14,9 @@ function createReturnRow(defaultProductId) {
 }
 
 export default function ReturTab() {
-  const { data, metrics, addReturn } = useGudangStore();
-
+  const { data, metrics, addReturn, refresh, error } = useLedger();
+  const activeSales = data.sales.filter((s) => s.active !== false);
+  const activeProducts = data.products.filter((p) => p.active !== false);
   const [date, setDate] = useState(getTodayISO());
   const [salesId, setSalesId] = useState(() => data.sales[0]?.id || '');
   const [originNoteNumber, setOriginNoteNumber] = useState('');
@@ -22,6 +24,7 @@ export default function ReturTab() {
   const [rows, setRows] = useState(() => [createReturnRow(data.products[0]?.id || '')]);
   const [errorMsg, setErrorMsg] = useState('');
   const [savedNotice, setSavedNotice] = useState(false);
+  const [isSaving, setIsSaving] = useState(false);
 
   const updateRow = (key, field, value) => {
     setErrorMsg('');
@@ -29,53 +32,78 @@ export default function ReturTab() {
     setRows((prev) => prev.map((r) => (r.key === key ? { ...r, [field]: value } : r)));
   };
 
-  const handleSubmit = (e) => {
+  const handleSubmit = async (e) => {
     e.preventDefault();
     setErrorMsg('');
     setSavedNotice(false);
 
     const prepared = rows
-      .map((r) => ({
-        ...r,
-        totalPak: toPak(r.qty, r.unit),
-      }))
+      .map((r) => ({ ...r, totalPak: toPak(r.qty, r.unit) }))
       .filter((r) => r.productId && r.totalPak > 0);
-
     if (prepared.length === 0) {
       setErrorMsg('Tambahkan minimal satu barang retur dengan jumlah lebih dari 0.');
       return;
     }
+    if (!salesId) {
+      setErrorMsg('Pilih sales terlebih dahulu.');
+      return;
+    }
 
+    // Aggregate check per product (server repeats the check authoritatively).
+    const requestedByProduct = {};
+    prepared.forEach((it) => {
+      requestedByProduct[it.productId] = (requestedByProduct[it.productId] || 0) + it.totalPak;
+    });
     const salesSum = metrics.salesSummary[salesId];
-    for (const item of prepared) {
-      const held = salesSum?.byProduct[item.productId]?.remainingPak || 0;
-      if (item.totalPak > held) {
-        const prodName = data.products.find((p) => p.id === item.productId)?.name || item.productId;
+    for (const [prodId, reqPak] of Object.entries(requestedByProduct)) {
+      const held = salesSum?.byProduct[prodId]?.remainingPak || 0;
+      if (reqPak > held) {
+        const prodName = data.products.find((p) => p.id === prodId)?.name || prodId;
         setErrorMsg(
-          `Jumlah retur ${prodName} (${item.totalPak} pak) melebihi sisa stok tanggungan sales (${held} pak).`
+          `Jumlah retur ${prodName} (${reqPak} pak) melebihi sisa stok tanggungan sales (${held} pak).`
         );
         return;
       }
     }
 
-    addReturn({
-      date,
-      salesId,
-      originNoteNumber,
-      note,
-      items: prepared.map((it) => ({
-        productId: it.productId,
-        qty: Number(it.qty) || 0,
-        unit: it.unit,
-        totalPak: it.totalPak,
-        condition: it.condition,
-      })),
-    });
+    setIsSaving(true);
+    try {
+      const ok = await addReturn({
+        date,
+        salesId,
+        originNoteNumber,
+        note,
+        items: prepared.map((it) => ({
+          productId: it.productId,
+          qty: Number(it.qty) || 0,
+          unit: it.unit,
+          condition: it.condition,
+        })),
+      });
+      if (ok) {
+        setOriginNoteNumber('');
+        setNote('');
+        setRows([createReturnRow(data.products[0]?.id || '')]);
+        setSavedNotice(true);
+      } else {
+        setErrorMsg(error || 'Retur gagal disimpan.');
+      }
+    } catch (err) {
+      setErrorMsg(err.message || 'Retur gagal disimpan.');
+    } finally {
+      setIsSaving(false);
+    }
+  };
 
-    setOriginNoteNumber('');
-    setNote('');
-    setRows([createReturnRow(data.products[0]?.id || '')]);
-    setSavedNotice(true);
+  const handleVoid = async (ret) => {
+    if (!window.confirm('Batalkan retur ini? Stok akan dikembalikan ke posisi semula.')) return;
+    try {
+      await voidLedgerDocument('returns', ret.id, 'Dibatalkan admin');
+      await refresh();
+      setSavedNotice(false);
+    } catch (err) {
+      setErrorMsg(err.message || 'Gagal membatalkan retur.');
+    }
   };
 
   const getSalesName = (id) => data.sales.find((s) => s.id === id)?.name || id;
@@ -113,7 +141,7 @@ export default function ReturTab() {
               onChange={(e) => setSalesId(e.target.value)}
               className="w-full rounded bg-surface-container-lowest border border-outline-variant px-gutter-md py-2 text-body-md text-on-surface"
             >
-              {data.sales.map((s) => (
+              {activeSales.map((s) => (
                 <option key={s.id} value={s.id}>
                   {s.name} ({s.region})
                 </option>
@@ -151,7 +179,7 @@ export default function ReturTab() {
             <h3 className="font-title text-title-md text-on-surface">Barang yang dikembalikan</h3>
             <button
               type="button"
-              onClick={() => setRows((prev) => [...prev, createReturnRow(data.products[0]?.id || '')])}
+              onClick={() => setRows((prev) => [...prev, createReturnRow(activeProducts[0]?.id || '')])}
               className="px-3 py-1.5 rounded bg-surface-container-low border border-outline-variant font-label text-label-md text-on-surface hover:bg-surface-container"
             >
               + Tambah barang retur
@@ -170,7 +198,7 @@ export default function ReturTab() {
                   onChange={(e) => updateRow(r.key, 'productId', e.target.value)}
                   className="w-full rounded bg-surface-container-lowest border border-outline-variant px-2.5 py-1.5 text-body-md text-on-surface"
                 >
-                  {data.products.map((p) => (
+                  {activeProducts.map((p) => (
                     <option key={p.id} value={p.id}>
                       {p.name}
                     </option>
@@ -239,9 +267,10 @@ export default function ReturTab() {
         <div className="flex justify-end">
           <button
             type="submit"
-            className="inline-flex items-center justify-center bg-primary text-on-primary px-gutter-lg py-2.5 rounded font-label text-label-lg hover:opacity-90"
+            disabled={isSaving}
+            className="inline-flex items-center justify-center bg-primary text-on-primary px-gutter-lg py-2.5 rounded font-label text-label-lg hover:opacity-90 disabled:opacity-50"
           >
-            Simpan retur
+            {isSaving ? 'Menyimpan...' : 'Simpan retur'}
           </button>
         </div>
 
@@ -282,6 +311,9 @@ export default function ReturTab() {
                 <th className="px-gutter-md py-2.5 font-label text-label-md text-on-surface-variant">
                   Keterangan
                 </th>
+                <th className="px-gutter-md py-2.5 font-label text-label-md text-on-surface-variant text-right">
+                  Aksi
+                </th>
               </tr>
             </thead>
             <tbody className="divide-y divide-outline-variant">
@@ -306,6 +338,18 @@ export default function ReturTab() {
                   <td className="px-gutter-md py-3 font-body text-body-md text-on-surface-variant">
                     {r.originNoteNumber ? `[${r.originNoteNumber}] ` : ''}
                     {r.note || '-'}
+                    {r.status === 'void' ? ' (Dibatalkan)' : ''}
+                  </td>
+                  <td className="px-gutter-md py-3 text-right">
+                    {r.status !== 'void' && (
+                      <button
+                        type="button"
+                        onClick={() => handleVoid(r)}
+                        className="font-label text-label-sm text-error hover:underline"
+                      >
+                        Batalkan
+                      </button>
+                    )}
                   </td>
                 </tr>
               ))}

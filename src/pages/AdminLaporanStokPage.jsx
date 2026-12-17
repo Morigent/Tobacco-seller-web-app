@@ -1,6 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import AdminLayout from '../components/AdminLayout';
-import { useGudangStore } from '../context/GudangStoreContext';
+import { useLedger } from '../context/LedgerContext';
 import RingkasanTab from '../components/laporan/RingkasanTab';
 import GudangTab from '../components/laporan/GudangTab';
 import PengambilanTab from '../components/laporan/PengambilanTab';
@@ -24,7 +24,7 @@ const TABS = [
 ];
 
 export default function AdminLaporanStokPage() {
-  const { data } = useGudangStore();
+  const { data } = useLedger();
   const [activeTab, setActiveTab] = useState('ringkasan');
 
   useEffect(() => {

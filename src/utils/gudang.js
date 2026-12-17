@@ -71,6 +71,34 @@ export function normalizeRegion(region) {
   return region === 'WAHAU' ? 'WAHAU' : 'KALTARA';
 }
 
+export function isValidRegion(region) {
+  return REGIONS.includes(region);
+}
+
+/**
+ * Collision-resistant identifier. Uses crypto.randomUUID when available
+ * (secure contexts), falling back to a time+random string.
+ */
+export function uid(prefix = 'id') {
+  let rand;
+  try {
+    if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+      rand = crypto.randomUUID();
+    } else {
+      rand = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+    }
+  } catch {
+    rand = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+  }
+  return `${prefix}-${rand}`;
+}
+
+/**
+ * Sales account statement: how much stock a sales holds per product and at
+ * what pickup-time value. Return/closing value always resolves from the
+ * snapshot unit price captured at insert time, never from the current master
+ * price, so historical price changes do not rewrite history.
+ */
 export function computeGudangMetrics(data) {
   const products = data.products || [];
   const salesList = data.sales || [];
@@ -79,6 +107,7 @@ export function computeGudangMetrics(data) {
   const returns = data.returns || [];
   const payments = data.payments || [];
   const closings = data.closings || [];
+  const dailyReports = data.dailyReports || [];
 
   const warehouseStock = { KALTARA: {}, WAHAU: {} };
   const damagedStock = { KALTARA: {}, WAHAU: {} };
@@ -91,6 +120,7 @@ export function computeGudangMetrics(data) {
   });
 
   stockIn.forEach((entry) => {
+    if (entry.status === 'void') return;
     const reg = normalizeRegion(entry.region);
     if (warehouseStock[reg][entry.productId] === undefined) {
       warehouseStock[reg][entry.productId] = 0;
@@ -99,6 +129,7 @@ export function computeGudangMetrics(data) {
   });
 
   pickups.forEach((pickup) => {
+    if (pickup.status === 'void') return;
     const reg = normalizeRegion(pickup.region);
     (pickup.items || []).forEach((item) => {
       if (warehouseStock[reg][item.productId] === undefined) {
@@ -109,6 +140,7 @@ export function computeGudangMetrics(data) {
   });
 
   returns.forEach((ret) => {
+    if (ret.status === 'void') return;
     const reg = normalizeRegion(ret.region);
     (ret.items || []).forEach((item) => {
       if (item.condition === 'rusak') {
@@ -127,16 +159,21 @@ export function computeGudangMetrics(data) {
 
   const salesSummary = {};
   salesList.forEach((s) => {
+    if (s.active === false || s.archived) return;
     const reg = normalizeRegion(s.region);
     const byProduct = {};
     products.forEach((p) => {
       byProduct[p.id] = {
         productId: p.id,
         takenPak: 0,
+        takenValue: 0,
         returnedGoodPak: 0,
         returnedDamagedPak: 0,
+        returnedValue: 0,
         soldPak: 0,
+        soldValue: 0,
         remainingPak: 0,
+        remainingValue: 0,
         unitPrice: getProductPriceByRegion(p, reg),
       };
     });
@@ -158,6 +195,7 @@ export function computeGudangMetrics(data) {
   });
 
   pickups.forEach((pickup) => {
+    if (pickup.status === 'void') return;
     const s = salesSummary[pickup.salesId];
     if (!s) return;
     (pickup.items || []).forEach((item) => {
@@ -165,42 +203,85 @@ export function computeGudangMetrics(data) {
       const subtotal = Number(item.subtotal) || 0;
       if (s.byProduct[item.productId]) {
         s.byProduct[item.productId].takenPak += pak;
+        s.byProduct[item.productId].takenValue += subtotal;
       }
       s.totalTakenValue += subtotal;
     });
   });
 
   returns.forEach((ret) => {
+    if (ret.status === 'void') return;
     const s = salesSummary[ret.salesId];
     if (!s) return;
     (ret.items || []).forEach((item) => {
       const pak = Number(item.totalPak) || 0;
       const prod = products.find((p) => p.id === item.productId);
-      const unitPrice = getProductPriceByRegion(prod, s.region);
+      const unitPrice = Number(item.unitPrice) || getProductPriceByRegion(prod, s.region);
+      const value = pak * unitPrice;
       if (s.byProduct[item.productId]) {
         if (item.condition === 'rusak') {
           s.byProduct[item.productId].returnedDamagedPak += pak;
         } else {
           s.byProduct[item.productId].returnedGoodPak += pak;
         }
+        s.byProduct[item.productId].returnedValue += value;
       }
-      s.totalReturnedValue += pak * unitPrice;
+      s.totalReturnedValue += value;
     });
   });
 
+  const closedMonthsBySales = {};
   closings.forEach((closing) => {
+    if (closing.status === 'void') return;
     const s = salesSummary[closing.salesId];
     if (!s) return;
+    if (!closedMonthsBySales[closing.salesId]) closedMonthsBySales[closing.salesId] = new Set();
+    closedMonthsBySales[closing.salesId].add(closing.month);
     (closing.items || []).forEach((item) => {
-      const sold = Number(item.soldPak) || 0;
+      const sold = Math.max(0, Number(item.soldPak) || 0);
+      const prod = products.find((p) => p.id === item.productId);
+      const unitPrice = Number(item.unitPrice) || getProductPriceByRegion(prod, s.region);
+      const value = sold * unitPrice;
       if (s.byProduct[item.productId]) {
         s.byProduct[item.productId].soldPak += sold;
+        s.byProduct[item.productId].soldValue += value;
       }
-      s.totalSoldValue += Number(item.soldValue) || 0;
+      s.totalSoldValue += value;
+    });
+  });
+
+  const dailyReportTotals = [];
+  dailyReports.forEach((report) => {
+    if (report.status === 'void') return;
+    const s = salesSummary[report.salesId];
+    if (!s) return;
+    const month = (report.date || '').slice(0, 7);
+    const closedMonths = closedMonthsBySales[report.salesId];
+    if (closedMonths && closedMonths.has(month)) return;
+    let reportValue = 0;
+    (report.items || []).forEach((item) => {
+      const sold = Math.max(0, Number(item.soldPak) || 0);
+      const prod = products.find((p) => p.id === item.productId);
+      const unitPrice = Number(item.unitPrice) || getProductPriceByRegion(prod, s.region);
+      const value = sold * unitPrice;
+      reportValue += value;
+      if (s.byProduct[item.productId]) {
+        s.byProduct[item.productId].soldPak += sold;
+        s.byProduct[item.productId].soldValue += value;
+      }
+      s.totalSoldValue += value;
+    });
+    dailyReportTotals.push({
+      reportId: report.id,
+      salesId: report.salesId,
+      region: s.region,
+      date: report.date,
+      totalSoldValue: reportValue,
     });
   });
 
   payments.forEach((pay) => {
+    if (pay.status === 'void') return;
     const s = salesSummary[pay.salesId];
     if (!s) return;
     const amt = Number(pay.amount) || 0;
@@ -214,17 +295,48 @@ export function computeGudangMetrics(data) {
 
   Object.values(salesSummary).forEach((s) => {
     let remPak = 0;
-    let carriedVal = 0;
+    let remVal = 0;
     Object.values(s.byProduct).forEach((bp) => {
       const returnedTotal = bp.returnedGoodPak + bp.returnedDamagedPak;
       bp.remainingPak = Math.max(0, bp.takenPak - returnedTotal - bp.soldPak);
+      bp.remainingValue = Math.max(0, bp.takenValue - bp.returnedValue - bp.soldValue);
+      bp.unitPrice = bp.remainingPak > 0 ? bp.remainingValue / bp.remainingPak : bp.unitPrice;
       remPak += bp.remainingPak;
-      carriedVal += bp.remainingPak * bp.unitPrice;
+      remVal += bp.remainingValue;
     });
     s.remainingPak = remPak;
-    s.carriedValue = carriedVal;
+    s.carriedValue = remVal;
     s.receivable = Math.max(0, s.totalTakenValue - s.totalReturnedValue - s.totalPaid);
   });
 
-  return { warehouseStock, damagedStock, salesSummary };
+  return { warehouseStock, damagedStock, salesSummary, dailyReportTotals };
+}
+
+/**
+ * Cumulative account statement for a single sales, independent of a report
+ * period. Used by the report so "Sisa Piutang" is an outstanding balance,
+ * not a period flow.
+ */
+export function getAccountStatement(metrics, salesId) {
+  const s = metrics.salesSummary[salesId];
+  if (!s) {
+    return {
+      salesId,
+      takenValue: 0,
+      returnedValue: 0,
+      cashPaid: 0,
+      cicilanPaid: 0,
+      totalPaid: 0,
+      receivable: 0,
+    };
+  }
+  return {
+    salesId,
+    takenValue: s.totalTakenValue,
+    returnedValue: s.totalReturnedValue,
+    cashPaid: s.totalCashPaid,
+    cicilanPaid: s.totalCicilanPaid,
+    totalPaid: s.totalPaid,
+    receivable: s.receivable,
+  };
 }

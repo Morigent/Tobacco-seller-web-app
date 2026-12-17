@@ -1,7 +1,6 @@
 import React from 'react';
 import { BrowserRouter, Routes, Route, Navigate } from 'react-router-dom';
-import { AppStoreProvider } from './context/AppStoreContext';
-import { GudangStoreProvider } from './context/GudangStoreContext';
+import { LedgerProvider } from './context/LedgerContext';
 import { AuthProvider, useAuth } from './context/AuthContext';
 import { getHomeRouteForRole } from './services/authApi';
 import LoginPage from './pages/LoginPage';
@@ -51,55 +50,53 @@ function RootRedirect() {
 export default function App() {
   return (
     <AuthProvider>
-      <AppStoreProvider>
-        <GudangStoreProvider>
-          <BrowserRouter>
-            <Routes>
-              <Route
-                path="/login"
-                element={
-                  <GuestOnlyRoute>
-                    <LoginPage />
-                  </GuestOnlyRoute>
-                }
-              />
-              <Route
-                path="/admin/laporan-stok"
-                element={
-                  <ProtectedRoute allowedRoles={['admin']}>
-                    <AdminLaporanStokPage />
-                  </ProtectedRoute>
-                }
-              />
-              <Route
-                path="/admin/kelola-sales"
-                element={
-                  <ProtectedRoute allowedRoles={['admin']}>
-                    <AdminKelolaSalesPage />
-                  </ProtectedRoute>
-                }
-              />
-              <Route
-                path="/admin/kelola-harga"
-                element={
-                  <ProtectedRoute allowedRoles={['admin']}>
-                    <AdminKelolaHargaPage />
-                  </ProtectedRoute>
-                }
-              />
-              <Route
-                path="/sales/catat-penjualan"
-                element={
-                  <ProtectedRoute allowedRoles={['sales']}>
-                    <SalesCatatPenjualanPage />
-                  </ProtectedRoute>
-                }
-              />
-              <Route path="*" element={<RootRedirect />} />
-            </Routes>
-          </BrowserRouter>
-        </GudangStoreProvider>
-      </AppStoreProvider>
+      <LedgerProvider>
+        <BrowserRouter>
+          <Routes>
+            <Route
+              path="/login"
+              element={
+                <GuestOnlyRoute>
+                  <LoginPage />
+                </GuestOnlyRoute>
+              }
+            />
+            <Route
+              path="/admin/laporan-stok"
+              element={
+                <ProtectedRoute allowedRoles={['admin']}>
+                  <AdminLaporanStokPage />
+                </ProtectedRoute>
+              }
+            />
+            <Route
+              path="/admin/kelola-sales"
+              element={
+                <ProtectedRoute allowedRoles={['admin']}>
+                  <AdminKelolaSalesPage />
+                </ProtectedRoute>
+              }
+            />
+            <Route
+              path="/admin/kelola-harga"
+              element={
+                <ProtectedRoute allowedRoles={['admin']}>
+                  <AdminKelolaHargaPage />
+                </ProtectedRoute>
+              }
+            />
+            <Route
+              path="/sales/catat-penjualan"
+              element={
+                <ProtectedRoute allowedRoles={['sales']}>
+                  <SalesCatatPenjualanPage />
+                </ProtectedRoute>
+              }
+            />
+            <Route path="*" element={<RootRedirect />} />
+          </Routes>
+        </BrowserRouter>
+      </LedgerProvider>
     </AuthProvider>
   );
 }

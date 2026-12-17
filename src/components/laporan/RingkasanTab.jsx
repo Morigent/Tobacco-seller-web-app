@@ -1,9 +1,9 @@
 import React, { useMemo, useState } from 'react';
-import { useGudangStore } from '../../context/GudangStoreContext';
+import { useLedger } from '../../context/LedgerContext';
 import { formatRpCompact, getCurrentMonthISO } from '../../utils/gudang';
 
 export default function RingkasanTab() {
-  const { data, metrics } = useGudangStore();
+  const { data, metrics } = useLedger();
   const [regionFilter, setRegionFilter] = useState('ALL');
   const currentMonth = getCurrentMonthISO();
 

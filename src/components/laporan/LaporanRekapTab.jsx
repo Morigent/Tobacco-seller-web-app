@@ -1,9 +1,8 @@
 import React, { useState, useMemo } from 'react';
-import { useGudangStore } from '../../context/GudangStoreContext';
-import { formatRpCompact, getCurrentMonthISO } from '../../utils/gudang';
-
+import { useLedger } from '../../context/LedgerContext';
+import { formatRpCompact, getCurrentMonthISO, getAccountStatement } from '../../utils/gudang';
 export default function LaporanRekapTab() {
-  const { data } = useGudangStore();
+  const { data, metrics } = useLedger();
 
   const [period, setPeriod] = useState(getCurrentMonthISO());
   const [regionFilter, setRegionFilter] = useState('ALL');
@@ -17,50 +16,78 @@ export default function LaporanRekapTab() {
   };
 
   const salesRecap = useMemo(() => {
-    return data.sales
-      .filter((s) => (regionFilter === 'ALL' || s.region === regionFilter) && (salesFilter === 'ALL' || s.id === salesFilter))
-      .map((s) => {
-        const takenValue = data.pickups
-          .filter((p) => p.salesId === s.id && (!period || (p.date || '').startsWith(period)))
-          .reduce((acc, p) => acc + (Number(p.totalValue) || 0), 0);
+    const activeSales = data.sales.filter(
+      (s) =>
+        s.active !== false &&
+        (regionFilter === 'ALL' || s.region === regionFilter) &&
+        (salesFilter === 'ALL' || s.id === salesFilter)
+    );
+    return activeSales.map((s) => {
+      const inPeriod = (date) => !period || (date || '').startsWith(period);
+      const untilEnd = (date) => !period || (date || '') <= `${period}-31`;
+      const sum = (list, pred) =>
+        list
+          .filter((x) => x.salesId === s.id && x.status !== 'void')
+          .reduce((acc, x) => acc + (pred(x) || 0), 0);
 
-        const cashPaid = data.payments
-          .filter(
-            (p) =>
-              p.salesId === s.id &&
-              p.type !== 'cicilan' &&
-              (!period || (p.date || '').startsWith(period))
+      const takenInPeriod = sum(
+        data.pickups.filter((p) => inPeriod(p.date)),
+        (p) => Number(p.totalValue) || 0
+      );
+      const returnedInPeriod = sum(
+        data.returns.filter((r) => inPeriod(r.date)),
+        (r) =>
+          (r.items || []).reduce(
+            (a, it) => a + (Number(it.totalPak) || 0) * (Number(it.unitPrice) || 0),
+            0
           )
-          .reduce((acc, p) => acc + (Number(p.amount) || 0), 0);
+      );
+      const cashPaid = sum(
+        data.payments.filter((p) => p.type !== 'cicilan' && inPeriod(p.date)),
+        (p) => Number(p.amount) || 0
+      );
+      const cicilanPaid = sum(
+        data.payments.filter((p) => p.type === 'cicilan' && inPeriod(p.date)),
+        (p) => Number(p.amount) || 0
+      );
 
-        const cicilanPaid = data.payments
-          .filter(
-            (p) =>
-              p.salesId === s.id &&
-              p.type === 'cicilan' &&
-              (!period || (p.date || '').startsWith(period))
+      // Outstanding balance as of period end: cumulative through that date.
+      const cumTaken = sum(
+        data.pickups.filter((p) => untilEnd(p.date)),
+        (p) => Number(p.totalValue) || 0
+      );
+      const cumReturned = sum(
+        data.returns.filter((r) => untilEnd(r.date)),
+        (r) =>
+          (r.items || []).reduce(
+            (a, it) => a + (Number(it.totalPak) || 0) * (Number(it.unitPrice) || 0),
+            0
           )
-          .reduce((acc, p) => acc + (Number(p.amount) || 0), 0);
+      );
+      const cumPaid = sum(
+        data.payments.filter((p) => untilEnd(p.date)),
+        (p) => Number(p.amount) || 0
+      );
+      const sisaPiutang = Math.max(0, cumTaken - cumReturned - cumPaid);
 
-        const totalPaid = cashPaid + cicilanPaid;
-        const sisaPiutang = Math.max(0, takenValue - totalPaid);
-
-        return {
-          id: s.id,
-          name: s.name,
-          region: s.region,
-          takenValue,
-          cashPaid,
-          cicilanPaid,
-          totalPaid,
-          sisaPiutang,
-        };
-      });
-  }, [data.sales, data.pickups, data.payments, period, regionFilter, salesFilter]);
+      return {
+        id: s.id,
+        name: s.name,
+        region: s.region,
+        takenValue: takenInPeriod,
+        returnedValue: returnedInPeriod,
+        cashPaid,
+        cicilanPaid,
+        totalPaid: cashPaid + cicilanPaid,
+        sisaPiutang,
+        allTime: getAccountStatement(metrics, s.id),
+      };
+    });
+  }, [data.sales, data.pickups, data.returns, data.payments, metrics, period, regionFilter, salesFilter]);
 
   const cicilanRecords = useMemo(() => {
     return data.payments.filter(
-      (p) => p.type === 'cicilan' && matchFilters(p.date, p.region, p.salesId)
+      (p) => p.status !== 'void' && p.type === 'cicilan' && matchFilters(p.date, p.region, p.salesId)
     );
   }, [data.payments, period, regionFilter, salesFilter]);
 
@@ -69,6 +96,7 @@ export default function LaporanRekapTab() {
     const rows = [];
 
     data.stockIn.forEach((e) => {
+      if (e.status === 'void') return;
       if (regionFilter !== 'ALL' && e.region !== regionFilter) return;
       if (period && !(e.date || '').startsWith(period)) return;
       rows.push({
@@ -83,7 +111,7 @@ export default function LaporanRekapTab() {
     });
 
     data.pickups.forEach((p) => {
-      if (!matchFilters(p.date, p.region, p.salesId)) return;
+      if (p.status === 'void' || !matchFilters(p.date, p.region, p.salesId)) return;
       (p.items || []).forEach((it, idx) => {
         rows.push({
           id: `${p.id}-${idx}`,
@@ -98,7 +126,7 @@ export default function LaporanRekapTab() {
     });
 
     data.returns.forEach((r) => {
-      if (!matchFilters(r.date, r.region, r.salesId)) return;
+      if (r.status === 'void' || !matchFilters(r.date, r.region, r.salesId)) return;
       (r.items || []).forEach((it, idx) => {
         rows.push({
           id: `${r.id}-${idx}`,
@@ -243,6 +271,9 @@ export default function LaporanRekapTab() {
                 Nilai Barang Diambil
               </th>
               <th className="px-gutter-md py-2.5 font-label text-label-md text-on-surface-variant text-right">
+                Nilai Retur
+              </th>
+              <th className="px-gutter-md py-2.5 font-label text-label-md text-on-surface-variant text-right">
                 Setoran Cash
               </th>
               <th className="px-gutter-md py-2.5 font-label text-label-md text-on-surface-variant text-right">
@@ -261,6 +292,9 @@ export default function LaporanRekapTab() {
                 </td>
                 <td className="px-gutter-md py-2.5 text-right font-mono text-mono-sm tabular-nums">
                   {formatRpCompact(row.takenValue)}
+                </td>
+                <td className="px-gutter-md py-2.5 text-right font-mono text-mono-sm tabular-nums">
+                  {formatRpCompact(row.returnedValue)}
                 </td>
                 <td className="px-gutter-md py-2.5 text-right font-mono text-mono-sm text-secondary tabular-nums">
                   {formatRpCompact(row.cashPaid)}

@@ -1,5 +1,6 @@
-import React, { useState, useMemo } from 'react';
-import { useGudangStore } from '../../context/GudangStoreContext';
+import React, { useState, useMemo, useEffect } from 'react';
+import { useLedger } from '../../context/LedgerContext';
+import { voidLedgerDocument } from '../../services/ledgerApi';
 import {
   formatRpCompact,
   getProductPriceByRegion,
@@ -19,7 +20,9 @@ function createEmptyRow(defaultProductId) {
 }
 
 export default function PengambilanTab() {
-  const { data, metrics, addPickup } = useGudangStore();
+  const { data, metrics, addPickup, refresh, error } = useLedger();
+  const activeSales = data.sales.filter((s) => s.active !== false);
+  const activeProducts = data.products.filter((p) => p.active !== false);
 
   const [noteNumber, setNoteNumber] = useState(
     `NP-${getTodayISO().replace(/-/g, '').slice(2)}-01`
@@ -29,6 +32,12 @@ export default function PengambilanTab() {
   const [rows, setRows] = useState(() => [createEmptyRow(data.products[0]?.id || '')]);
   const [errorMsg, setErrorMsg] = useState('');
   const [savedNotice, setSavedNotice] = useState(false);
+  const [isSaving, setIsSaving] = useState(false);
+  useEffect(() => {
+    if (salesId && !data.sales.some((s) => s.id === salesId) && data.sales[0]) {
+      setSalesId(data.sales[0].id);
+    }
+  }, [data.sales, salesId]);
 
   const selectedSales = data.sales.find((s) => s.id === salesId);
   const activeRegion = normalizeRegion(selectedSales?.region);
@@ -65,51 +74,69 @@ export default function PengambilanTab() {
     setRows((prev) => prev.map((r) => (r.key === key ? { ...r, [field]: value } : r)));
   };
 
-  const handleSubmit = (e) => {
+  const generateNoteNumber = () => {
+    const today = getTodayISO().replace(/-/g, '').slice(2);
+    const prefix = `NP-${today}-`;
+    const used = new Set(data.pickups.map((p) => p.noteNumber));
+    let seq = data.pickups.filter((p) => (p.noteNumber || '').startsWith(prefix)).length + 1;
+    let candidate = `${prefix}${String(seq).padStart(2, '0')}`;
+    while (used.has(candidate)) {
+      seq += 1;
+      candidate = `${prefix}${String(seq).padStart(2, '0')}`;
+    }
+    return candidate;
+  };
+
+  const handleSubmit = async (e) => {
     e.preventDefault();
     setErrorMsg('');
     setSavedNotice(false);
-
     const validItems = computedRows.filter((r) => r.productId && r.totalPak > 0);
     if (validItems.length === 0) {
       setErrorMsg('Isi minimal satu baris produk dengan jumlah pengambilan lebih dari 0.');
       return;
     }
-
-    // Aggregate by product to check against available warehouse stock in activeRegion
-    const requestedByProduct = {};
-    validItems.forEach((it) => {
-      requestedByProduct[it.productId] = (requestedByProduct[it.productId] || 0) + it.totalPak;
-    });
-
-    for (const [prodId, reqPak] of Object.entries(requestedByProduct)) {
-      const avail = metrics.warehouseStock[activeRegion]?.[prodId] || 0;
-      if (reqPak > avail) {
-        const prodName = data.products.find((p) => p.id === prodId)?.name || prodId;
-        setErrorMsg(
-          `Stok gudang ${activeRegion} untuk ${prodName} tidak cukup (tersedia ${avail} pak, diminta ${reqPak} pak).`
-        );
-        return;
-      }
+    if (!salesId) {
+      setErrorMsg('Pilih sales terlebih dahulu.');
+      return;
     }
+    setIsSaving(true);
+    try {
+      const ok = await addPickup({
+        noteNumber: noteNumber.trim(),
+        date,
+        salesId,
+        items: validItems.map((it) => ({
+          productId: it.productId,
+          dus: Number(it.dus) || 0,
+          bal: Number(it.bal) || 0,
+          slop: Number(it.slop) || 0,
+          bungkus: Number(it.bungkus) || 0,
+        })),
+      });
+      if (ok) {
+        setRows([createEmptyRow(data.products[0]?.id || '')]);
+        setNoteNumber(generateNoteNumber());
+        setSavedNotice(true);
+      } else {
+        setErrorMsg(error || 'Nota pengambilan gagal disimpan.');
+      }
+    } catch (err) {
+      setErrorMsg(err.message || 'Nota pengambilan gagal disimpan.');
+    } finally {
+      setIsSaving(false);
+    }
+  };
 
-    addPickup({
-      noteNumber: noteNumber || `NP-${Date.now()}`,
-      date,
-      salesId,
-      items: validItems.map((it) => ({
-        productId: it.productId,
-        dus: Number(it.dus) || 0,
-        bal: Number(it.bal) || 0,
-        slop: Number(it.slop) || 0,
-        bungkus: Number(it.bungkus) || 0,
-        totalPak: it.totalPak,
-      })),
-    });
-
-    setRows([createEmptyRow(data.products[0]?.id || '')]);
-    setNoteNumber(`NP-${getTodayISO().replace(/-/g, '').slice(2)}-${String(data.pickups.length + 2).padStart(2, '0')}`);
-    setSavedNotice(true);
+  const handleVoid = async (pickup) => {
+    if (!window.confirm(`Batalkan nota pengambilan ${pickup.noteNumber}? Stok gudang akan dikembalikan.`)) return;
+    try {
+      await voidLedgerDocument('pickups', pickup.id, 'Dibatalkan admin');
+      await refresh();
+      setSavedNotice(false);
+    } catch (err) {
+      setErrorMsg(err.message || 'Gagal membatalkan nota.');
+    }
   };
 
   const getSalesName = (id) => data.sales.find((s) => s.id === id)?.name || id;
@@ -168,7 +195,7 @@ export default function PengambilanTab() {
               }}
               className="w-full rounded bg-surface-container-lowest border border-outline-variant px-gutter-md py-2 text-body-md text-on-surface focus:border-primary focus:ring-1 focus:ring-primary"
             >
-              {data.sales.map((s) => (
+              {activeSales.map((s) => (
                 <option key={s.id} value={s.id}>
                   {s.name} ({s.region})
                 </option>
@@ -190,7 +217,7 @@ export default function PengambilanTab() {
             </div>
             <button
               type="button"
-              onClick={() => setRows((prev) => [...prev, createEmptyRow(data.products[0]?.id || '')])}
+              onClick={() => setRows((prev) => [...prev, createEmptyRow(activeProducts[0]?.id || '')])}
               className="px-3 py-1.5 rounded bg-surface-container-low border border-outline-variant font-label text-label-md text-on-surface hover:bg-surface-container self-start sm:self-auto"
             >
               + Tambah baris produk
@@ -212,7 +239,7 @@ export default function PengambilanTab() {
                     onChange={(e) => updateRow(row.key, 'productId', e.target.value)}
                     className="w-full rounded bg-surface-container-lowest border border-outline-variant px-2.5 py-1.5 text-body-md text-on-surface"
                   >
-                    {data.products.map((p) => (
+                    {activeProducts.map((p) => (
                       <option key={p.id} value={p.id}>
                         {p.name}
                       </option>
@@ -299,9 +326,10 @@ export default function PengambilanTab() {
           </div>
           <button
             type="submit"
-            className="inline-flex items-center justify-center bg-primary text-on-primary px-gutter-lg py-2.5 rounded font-label text-label-lg hover:opacity-90"
+            disabled={isSaving}
+            className="inline-flex items-center justify-center bg-primary text-on-primary px-gutter-lg py-2.5 rounded font-label text-label-lg hover:opacity-90 disabled:opacity-50"
           >
-            Simpan nota pengambilan
+            {isSaving ? 'Menyimpan...' : 'Simpan nota pengambilan'}
           </button>
         </div>
 
@@ -342,6 +370,9 @@ export default function PengambilanTab() {
                 <th className="px-gutter-md py-2.5 font-label text-label-md text-on-surface-variant text-right">
                   Total Nilai
                 </th>
+                <th className="px-gutter-md py-2.5 font-label text-label-md text-on-surface-variant text-right">
+                  Aksi
+                </th>
               </tr>
             </thead>
             <tbody className="divide-y divide-outline-variant">
@@ -350,7 +381,7 @@ export default function PengambilanTab() {
                   <td className="px-gutter-md py-3">
                     <div className="flex flex-col">
                       <span className="font-mono text-mono-md text-on-surface font-semibold">
-                        {p.noteNumber}
+                        {p.noteNumber}{p.status === 'void' ? ' (Dibatalkan)' : ''}
                       </span>
                       <span className="font-mono text-mono-sm text-on-surface-variant">
                         {p.date}
@@ -367,6 +398,17 @@ export default function PengambilanTab() {
                   </td>
                   <td className="px-gutter-md py-3 text-right font-mono text-mono-md text-primary tabular-nums">
                     {formatRpCompact(p.totalValue)}
+                  </td>
+                  <td className="px-gutter-md py-3 text-right">
+                    {p.status !== 'void' && (
+                      <button
+                        type="button"
+                        onClick={() => handleVoid(p)}
+                        className="font-label text-label-sm text-error hover:underline"
+                      >
+                        Batalkan
+                      </button>
+                    )}
                   </td>
                 </tr>
               ))}

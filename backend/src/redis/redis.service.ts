@@ -23,8 +23,8 @@ export class RedisService implements OnModuleInit, OnModuleDestroy {
       lazyConnect: true,
       maxRetriesPerRequest: 2,
       retryStrategy(times) {
-        if (times > 5) return null;
-        return Math.min(times * 200, 1500);
+        // Exponential backoff capped at 5s, keep reconnecting indefinitely.
+        return Math.min(times * 250, 5000);
       },
     });
 
@@ -68,6 +68,14 @@ export class RedisService implements OnModuleInit, OnModuleDestroy {
 
   async del(key: string): Promise<void> {
     await this.client.del(key);
+  }
+
+  async sAdd(key: string, value: string): Promise<void> {
+    await this.client.sadd(key, value);
+  }
+
+  async sMembers(key: string): Promise<string[]> {
+    return this.client.smembers(key);
   }
 
   async ping(): Promise<string> {

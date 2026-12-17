@@ -1,15 +1,16 @@
 import React, { useState, useEffect, useMemo } from 'react';
-import { useGudangStore } from '../../context/GudangStoreContext';
+import { useLedger } from '../../context/LedgerContext';
 import { formatRpCompact, getCurrentMonthISO } from '../../utils/gudang';
 
 export default function TutupBukuTab() {
-  const { data, metrics, addClosing } = useGudangStore();
+  const { data, metrics, addClosing, error } = useLedger();
 
   const [month, setMonth] = useState(getCurrentMonthISO());
   const [salesId, setSalesId] = useState(() => data.sales[0]?.id || '');
   const [inputs, setInputs] = useState({});
   const [savedNotice, setSavedNotice] = useState(false);
-
+  const [errorMsg, setErrorMsg] = useState('');
+  const [isSaving, setIsSaving] = useState(false);
   const salesSummary = metrics.salesSummary[salesId];
 
   useEffect(() => {
@@ -65,15 +66,38 @@ export default function TutupBukuTab() {
     }));
   };
 
-  const handleSubmit = (e) => {
+  const handleSubmit = async (e) => {
     e.preventDefault();
+    setErrorMsg('');
     if (!salesId) return;
-    addClosing({
-      month,
-      salesId,
-      items: rows,
-    });
-    setSavedNotice(true);
+    const invalid = rows.find((r) => r.soldPak > r.carriedPak);
+    if (invalid) {
+      setErrorMsg(
+        `Jumlah terjual ${invalid.productName} melebihi stok dibawa (${invalid.carriedPak} pak).`
+      );
+      return;
+    }
+    setIsSaving(true);
+    try {
+      const ok = await addClosing({
+        month,
+        salesId,
+        items: rows.map((r) => ({
+          productId: r.productId,
+          soldPak: r.soldPak,
+          physicalPak: r.physicalPak,
+        })),
+      });
+      if (ok) {
+        setSavedNotice(true);
+      } else {
+        setErrorMsg(error || 'Tutup buku gagal disimpan.');
+      }
+    } catch (err) {
+      setErrorMsg(err.message || 'Tutup buku gagal disimpan.');
+    } finally {
+      setIsSaving(false);
+    }
   };
 
   const getSalesName = (id) => data.sales.find((s) => s.id === id)?.name || id;
@@ -112,7 +136,7 @@ export default function TutupBukuTab() {
               onChange={(e) => setSalesId(e.target.value)}
               className="w-full rounded bg-surface-container-lowest border border-outline-variant px-gutter-md py-2 text-body-md text-on-surface"
             >
-              {data.sales.map((s) => (
+              {data.sales.filter((s) => s.active !== false).map((s) => (
                 <option key={s.id} value={s.id}>
                   {s.name} ({s.region})
                 </option>
@@ -218,12 +242,18 @@ export default function TutupBukuTab() {
           </div>
           <button
             type="submit"
-            className="inline-flex items-center justify-center bg-primary text-on-primary px-gutter-lg py-2.5 rounded font-label text-label-lg hover:opacity-90"
+            disabled={isSaving}
+            className="inline-flex items-center justify-center bg-primary text-on-primary px-gutter-lg py-2.5 rounded font-label text-label-lg hover:opacity-90 disabled:opacity-50"
           >
-            Simpan tutup buku
+            {isSaving ? 'Menyimpan...' : 'Simpan tutup buku'}
           </button>
         </div>
 
+        {errorMsg && (
+          <p role="alert" className="text-body-md text-on-error-container bg-error-container px-gutter-md py-2 rounded">
+            {errorMsg}
+          </p>
+        )}
         {savedNotice && (
           <p
             role="status"
